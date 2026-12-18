@@ -1,0 +1,196 @@
+name: sockudo
+title: Sockudo
+guidance: GUIDANCE.md
+icon: sockudo
+type: service
+# Scales horizontally when replicas share the linked Redis or Valkey datastore.
+scalable: true
+
+labels:
+- sockudo
+- pusher
+- websocket
+- realtime
+
+options:
+- version: '5.3'
+  tag: '5.3.0'
+  default: true
+
+deployment:
+  shutdownGracePeriod: 45s
+
+endpoints:
+- name: sockudo
+  ports:
+  - name: http
+    number: 6001
+    protocol: http
+    main: true
+    routeDefaults:
+      https_redirect: 'true'
+  - name: metrics
+    number: 9601
+    protocol: http
+    private: true
+
+tokens:
+- name: app_id
+  generate:
+    regex: '[0-9]{8}'
+- name: app_key
+  generate:
+    regex: '[a-z0-9]{32}'
+- name: app_secret
+  generate:
+    regex: '[A-Za-z0-9]{48}'
+
+env:
+- name: HOST
+  value: 0.0.0.0
+- name: PORT
+  value: '6001'
+- name: METRICS_ENABLED
+  value: 'true'
+- name: METRICS_PORT
+  value: '9601'
+- name: SHUTDOWN_GRACE_PERIOD
+  value: '30'
+- name: SOCKUDO_DEFAULT_APP_ENABLED
+  value: 'true'
+- name: SOCKUDO_DEFAULT_APP_ID
+  value: '{{app_id}}'
+- name: SOCKUDO_DEFAULT_APP_KEY
+  value: '{{app_key}}'
+- name: SOCKUDO_DEFAULT_APP_SECRET
+  value: '{{app_secret}}'
+  secret: true
+- name: SOCKUDO_DEFAULT_APP_ENABLE_CLIENT_MESSAGES
+  value: 'false'
+- name: SOCKUDO_DEFAULT_APP_MAX_BACKEND_EVENTS_PER_SECOND
+  value: '10000'
+- name: SOCKUDO_DEFAULT_APP_MAX_READ_REQUESTS_PER_SECOND
+  value: '1000'
+- name: SOCKUDO_DEFAULT_APP_MAX_CONNECTIONS
+  value: '10000'
+- name: ADAPTER_DRIVER
+  value: redis
+- name: CACHE_DRIVER
+  value: redis
+- name: RATE_LIMITER_DRIVER
+  value: redis
+- name: DATABASE_REDIS_KEY_PREFIX
+  value: 'sockudo:'
+
+links:
+- name: redis
+  title: Redis or Valkey
+  required: true
+  env:
+  - name: DATABASE_REDIS_HOST
+    value: '{{link.host}}'
+  - name: DATABASE_REDIS_PORT
+    value: '{{link.port}}'
+  - name: DATABASE_REDIS_PASSWORD
+    value: '{{link.tokens.password}}'
+    secret: true
+  selectors:
+  - type: datastore
+    labels:
+    - redis
+  - type: datastore
+    labels:
+    - valkey
+
+helm:
+  name: wodby
+  source: oci://registry-1.docker.io/wodby/stateless
+  chart: oci://registry-1.docker.io/wodby/stateless
+  version: 0.4.0
+  valueMappings:
+    replicas: replicaCount
+    nameOverride: nameOverride
+    fullnameOverride: fullnameOverride
+    serviceAccountName: serviceAccount.name
+    serviceAccountCreate: serviceAccount.create
+    strategy: strategy
+    minReady: minReadySeconds
+    progressDeadline: progressDeadlineSeconds
+    shutdownGracePeriod: terminationGracePeriodSeconds
+  values:
+  - name: containerName
+    value: sockudo
+  - name: serviceAccount.automount
+    value: false
+  - name: containerPorts
+    value:
+    - name: http
+      containerPort: 6001
+      protocol: TCP
+    - name: metrics
+      containerPort: 9601
+      protocol: TCP
+  - name: securityContext
+    value:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+        - ALL
+      runAsNonRoot: true
+      runAsUser: 999
+      runAsGroup: 999
+  - name: startupProbe
+    value:
+      httpGet:
+        path: /up
+        port: http
+      failureThreshold: 30
+      periodSeconds: 2
+      timeoutSeconds: 5
+  - name: readinessProbe
+    value:
+      httpGet:
+        path: /ready
+        port: http
+      failureThreshold: 3
+      periodSeconds: 10
+      timeoutSeconds: 5
+  - name: livenessProbe
+    value:
+      httpGet:
+        path: /live
+        port: http
+      failureThreshold: 6
+      periodSeconds: 10
+      timeoutSeconds: 5
+
+workloads:
+- name: main
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: '{{helm.release}}'
+  kind: deployment
+  primary: true
+  helm:
+    labels: podLabels
+    annotations: podAnnotations
+    volumes: extraVolumes
+  containers:
+  - name: sockudo
+    image: ghcr.io/sockudo/sockudo
+    resources:
+      request:
+        cpu: 50
+        memory: 64
+      limit:
+        cpu: 1000
+        memory: 512
+    helm:
+      resources: resources
+      env: envVars
+      mounts: extraVolumeMounts
+      image:
+        repository: image.repository
+        tag: image.tag
+        registry: image.registry
+        pullPolicy: image.pullPolicy
